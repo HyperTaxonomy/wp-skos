@@ -1,0 +1,129 @@
+# Russian translations for wp-skos package
+# Английские переводы для пакета wp-skos.
+# Copyright (C) 2026 THE wp-skos'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the wp-skos package.
+# Automatically generated, 2026.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: wp-skos 1.0.0\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-12 19:38-0500\n"
+"PO-Revision-Date: 2026-11-12 23:30-0500\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: ru\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
+
+#: includes/class-concept-uri.php:101 includes/class-concept-uri.php:107
+#: includes/class-concept-uri.php:123 includes/class-concept-uri.php:136
+#: includes/class-concept-uri.php:154 includes/class-concept-uri.php:172
+#: includes/class-concept-uri.php:177 includes/class-concept-uri.php:182
+#: includes/class-concept-uri.php:197
+msgid "Not found"
+msgstr "Не найдено"
+
+#: includes/class-document-search.php:75
+msgid ""
+"Peer platform types for external documents (e.g. wordpress, feed). Empty = "
+"all supported."
+msgstr ""
+"Типы платформ сторонних сайтов для внешних документов (например, wordpress, "
+"feed). Пусто — все поддерживаемые."
+
+#: includes/class-document-search.php:82
+msgid "FOAF traversal depth for external documents. 0 = direct peers only."
+msgstr ""
+"Глубина обхода FOAF для внешних документов. 0 — только непосредственно "
+"связанные сторонние сайты."
+
+#: includes/class-document-search.php:102
+msgid "At least one concept URI is required."
+msgstr "Требуется хотя бы один URI понятия."
+
+#: includes/class-export.php:87
+msgid "This vocabulary was exported moments ago. Try again in a minute."
+msgstr ""
+"Этот словарь только что экспортировали. Повторите попытку через минуту."
+
+#: includes/class-export.php:96
+msgid "An export of this vocabulary is already running. Try again shortly."
+msgstr "Экспорт этого словаря уже идёт. Повторите попытку чуть позже."
+
+#: includes/class-settings.php:48 includes/class-settings.php:49
+msgid "WP-SKOS"
+msgstr "WP-SKOS"
+
+#: includes/class-settings.php:67
+msgid "Enabled taxonomies"
+msgstr "Включённые таксономии"
+
+#: includes/class-settings.php:75
+msgid "Default language tag"
+msgstr "Языковой тег по умолчанию"
+
+#: includes/class-settings.php:104
+msgid ""
+"Only enabled taxonomies are exposed via the Skosmos API and concept URIs."
+msgstr "Только включённые таксономии доступны через Skosmos API и URI понятий."
+
+#: includes/class-settings.php:120
+msgid ""
+"BCP 47 language tag for terms with no language of their own, and for "
+"vocabulary titles (e.g. <code>en</code>, <code>fr</code>)."
+msgstr ""
+"Языковой тег в формате BCP 47 для терминов без собственного языка, а также "
+"для названий словарей (например: <code>en</code>, <code>fr</code>)."
+
+#: includes/class-settings.php:133
+msgid "WP-SKOS Settings"
+msgstr "Настройки WP-SKOS"
+
+#. translators: %s: the language tag that was entered
+#: includes/class-settings.php:182
+#, php-format
+msgid ""
+"\"%s\" is not a language tag such as en or de-CH, so the default language "
+"was not changed."
+msgstr ""
+"«%s» — не языковой тег вроде en или de-CH, поэтому язык по умолчанию не "
+"изменён."
+
+#: includes/class-skosmos-api.php:88 includes/class-skosmos-api.php:342
+msgid "Unknown vocabulary"
+msgstr "Неизвестный словарь"
+
+#: includes/class-skosmos-api.php:107
+msgid "Unknown endpoint"
+msgstr "Неизвестная конечная точка"
+
+#: includes/class-skosmos-api.php:154
+msgid "Taxonomy not found"
+msgstr "Таксономия не найдена"
+
+#: includes/class-skosmos-api.php:241
+msgid "Missing label parameter"
+msgstr "Отсутствует параметр label"
+
+#: includes/class-skosmos-api.php:290
+msgid "Missing uri parameter"
+msgstr "Отсутствует параметр uri"
+
+#: includes/class-skosmos-api.php:299
+msgid "Scheme not found"
+msgstr "Схема не найдена"
+
+#: includes/class-skosmos-api.php:308 includes/class-skosmos-api.php:313
+msgid "Concept not found"
+msgstr "Понятие не найдено"
+
+#: includes/class-skosmos-api.php:332
+msgid "Missing query parameter"
+msgstr "Отсутствует параметр query"
+
+#: wp-skos.php:64
+msgid "Settings"
+msgstr "Настройки"
