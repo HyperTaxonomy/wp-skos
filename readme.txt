@@ -1,15 +1,14 @@
-=== WP-SKOS – Linked Data for Taxonomies – SKOS concept schemes, concept URIs, JSON-LD export and a Skosmos-compatible REST API ===
+=== WP-SKOS – Linked Data for Taxonomies ===
 Tags: skos, linked data, taxonomy, vocabulary, semantic web, skosmos, rdf, json-ld
 Contributors: eugenevv
-Author: Eugene Weinstein
-Requires at least: 5.0
+Requires at least: 5.3
 Tested up to: 7.1
 Requires PHP: 7.4
 Stable tag: 1.0.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Exposes WordPress taxonomies as SKOS concept schemes through concept URIs and a REST API that follows Skosmos's.
+Publish your tags, categories and custom taxonomies as SKOS linked data: JSON-LD concept URIs and a Skosmos-compatible REST API.
 
 == Description ==
 
@@ -47,7 +46,7 @@ The following endpoints are available at `/skosmos/rest/v1/`:
 
 = Document Search Endpoint =
 
-`GET /wp-json/wp-skos/v1/posts?concept=URI&concept=URI&operator=AND|OR&page=1&per_page=20`
+`GET /wp-json/wp-skos/v1/posts?concept[]=URI&concept[]=URI&operator=AND|OR&page=1&per_page=20` (or `concept=URI,URI`)
 
 Accepts SKOS concept URIs from this site, resolves them to term IDs, applies HyperTaxonomy expansion (inclusions, hierarchy, group-based) via `htax_get_expanded_term_ids()` if available, and returns matching posts as JSON-LD (`schema:Article`). When HyperTaxonomy's search index is present, results are ordered by descending relevance strength; otherwise by date. Responses carry RFC 5988 `Link` pagination headers (self/first/prev/next/last). When HyperTaxonomy is active, wp-skos appends external peer-site `foaf:Document` results sourced through HyperTaxonomy's `htax_get_term_external_posts()` (any provider, e.g. TermConnect, populates it via the `htax_term_external_posts` filter).
 
@@ -91,7 +90,7 @@ Rewrite rules are flushed automatically on activation and deactivation. If conce
 
 = Requirements =
 
-* WordPress 5.0 or later
+* WordPress 5.3 or later
 * PHP 7.4 or later
 * Pretty permalinks enabled (any structure other than plain)
 

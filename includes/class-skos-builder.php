@@ -5,6 +5,7 @@
  * HT integration is entirely guarded by function_exists() checks — this class
  * degrades gracefully when HyperTaxonomy is absent or deactivated.
  *
+ * @package WP_SKOS
  * @since 1.0.0
  */
 
@@ -12,7 +13,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-class WP_SKOS_Builder {
+class WPSKOS_Builder {
 
 	/**
 	 * How long concept and scheme documents stay cached, in seconds.
@@ -30,15 +31,72 @@ class WP_SKOS_Builder {
 	 * URI of a term's concept.
 	 *
 	 * @since 1.0.0
+	 * @param string $taxonomy  Taxonomy slug.
+	 * @param string $term_slug Term slug.
 	 */
 	public static function concept_uri( string $taxonomy, string $term_slug ): string {
-		return home_url( '/wp-skos/concept/' . rawurlencode( $taxonomy ) . '/' . rawurlencode( $term_slug ) );
+		return home_url( '/wp-skos/concept/' . rawurlencode( $taxonomy ) . '/' . self::uri_segment( $term_slug ) );
+	}
+
+	/**
+	 * A term slug as a URI path segment.
+	 *
+	 * WordPress stores non-Latin slugs percent-encoded (%d0%bf...): decode first, so the
+	 * segment is encoded once (%D0%BF...), not twice (%25d0%25bf...).
+	 *
+	 * @since 1.0.0
+	 * @param string $slug Term slug as stored.
+	 * @return string
+	 */
+	public static function uri_segment( string $slug ): string {
+		return rawurlencode( rawurldecode( $slug ) );
+	}
+
+	/**
+	 * The term a concept URI names, in an enabled taxonomy, or null.
+	 *
+	 * The one parser for concept URIs: the Skosmos data route and document search use it.
+	 * The concept URI route itself gets the same parts from its rewrite rule.
+	 *
+	 * @since 1.0.0
+	 * @param string $uri Concept URI.
+	 * @return WP_Term|null
+	 */
+	public static function resolve_concept_uri( string $uri ): ?WP_Term {
+		// Use ~ as the delimiter: the character classes contain '#'.
+		$pattern = '~^' . preg_quote( rtrim( home_url(), '/' ) . '/wp-skos/concept/', '~' ) . '([^/?#]+)/([^/?#]+)~';
+		if ( ! preg_match( $pattern, $uri, $m ) ) {
+			return null;
+		}
+		return self::term_by_uri_parts( rawurldecode( $m[1] ), rawurldecode( $m[2] ) );
+	}
+
+	/**
+	 * The term for a decoded taxonomy and slug taken from a concept URI, or null when the
+	 * taxonomy isn't enabled or there is no such term.
+	 *
+	 * The slug may be decoded (проверка) or as stored (%d0%bf...): get_term_by() sanitizes
+	 * it to the stored form either way.
+	 *
+	 * @since 1.0.0
+	 * @param string $taxonomy Taxonomy.
+	 * @param string $slug     Slug.
+	 * @return WP_Term|null
+	 */
+	public static function term_by_uri_parts( string $taxonomy, string $slug ): ?WP_Term {
+		$taxonomy = sanitize_key( $taxonomy );
+		if ( '' === $slug || ! WPSKOS_Settings::is_taxonomy_enabled( $taxonomy ) ) {
+			return null;
+		}
+		$term = get_term_by( 'slug', $slug, $taxonomy );
+		return $term instanceof WP_Term ? $term : null;
 	}
 
 	/**
 	 * URI of a taxonomy's concept scheme.
 	 *
 	 * @since 1.0.0
+	 * @param string $taxonomy Taxonomy slug.
 	 */
 	public static function scheme_uri( string $taxonomy ): string {
 		return home_url( '/wp-skos/scheme/' . $taxonomy );
@@ -51,9 +109,10 @@ class WP_SKOS_Builder {
 	 * collection — no taxonomy segment is required.
 	 *
 	 * @since 1.0.0
+	 * @param string $group_slug Group term slug.
 	 */
 	public static function collection_uri( string $group_slug ): string {
-		return home_url( '/wp-skos/collection/' . rawurlencode( $group_slug ) );
+		return home_url( '/wp-skos/collection/' . self::uri_segment( $group_slug ) );
 	}
 
 	/**
@@ -62,6 +121,8 @@ class WP_SKOS_Builder {
 	 * Local custom types use home_url(). TC-delegated types use the source site's URL.
 	 *
 	 * @since 1.0.0
+	 * @param string $slug        Relationship type slug.
+	 * @param string $source_site Origin of the site the term comes from.
 	 */
 	public static function vocab_property_uri( string $slug, string $source_site = '' ): string {
 		if ( in_array( $slug, array( 'includes', 'container', 'synonym' ), true ) ) {
@@ -85,14 +146,22 @@ class WP_SKOS_Builder {
 	 * @since 1.0.0
 	 */
 	private static function cache_generation(): int {
-		return (int) get_option( 'wpskos_cache_generation', 1 );
+		return null !== self::$pending_generation ? self::$pending_generation : (int) get_option( 'wpskos_cache_generation', 1 );
 	}
+
+	/**
+	 * A generation set during this request and not saved yet; see flush_cache().
+	 *
+	 * @var int|null
+	 */
+	private static $pending_generation = null;
 
 	/**
 	 * Transient key for a cached concept document. The document is the same for every viewer,
 	 * because hidden terms are left out for everyone.
 	 *
 	 * @since 1.0.0
+	 * @param int $term_id Term ID.
 	 */
 	public static function cache_key_concept( int $term_id ): string {
 		return 'wpskos_cpt_' . self::cache_generation() . '_' . $term_id;
@@ -102,18 +171,36 @@ class WP_SKOS_Builder {
 	 * Transient key for a cached scheme document.
 	 *
 	 * @since 1.0.0
+	 * @param string $taxonomy Taxonomy slug.
 	 */
 	public static function cache_key_scheme( string $taxonomy ): string {
 		return 'wpskos_sch_' . self::cache_generation() . '_' . md5( $taxonomy );
 	}
 
 	/**
-	 * Retire every cached concept and scheme document.
+	 * Retire every cached document by moving to a new cache generation.
+	 *
+	 * Takes effect at once for this request; the option is written once, at shutdown, so a
+	 * bulk change (an import saving thousands of terms) doesn't rewrite it for every term.
 	 *
 	 * @since 1.0.0
 	 */
 	public static function flush_cache(): void {
-		update_option( 'wpskos_cache_generation', self::cache_generation() + 1 );
+		if ( null === self::$pending_generation ) {
+			add_action( 'shutdown', array( __CLASS__, 'save_cache_generation' ) );
+		}
+		self::$pending_generation = self::cache_generation() + 1;
+	}
+
+	/**
+	 * Save the generation flush_cache() moved to during this request.
+	 *
+	 * @since 1.0.0
+	 */
+	public static function save_cache_generation(): void {
+		if ( null !== self::$pending_generation ) {
+			update_option( 'wpskos_cache_generation', self::$pending_generation );
+		}
 	}
 
 	// -------------------------------------------------------------------------
@@ -124,10 +211,10 @@ class WP_SKOS_Builder {
 	 * Build prefLabel map keyed by BCP 47 language tag.
 	 *
 	 * Returns at minimum one entry using the site's default language.
-	 * Adds translated labels from Polylang, WPML, or HT Language Tools
-	 * when available.
+	 * Adds translated labels from Polylang or WPML when available.
 	 *
 	 * @since 1.0.0
+	 * @param WP_Term $term Term object.
 	 * @return array<string, string>  e.g. ['en' => 'React', 'fr' => 'Réagir']
 	 */
 	public static function get_pref_labels( WP_Term $term ): array {
@@ -146,14 +233,14 @@ class WP_SKOS_Builder {
 					continue;
 				}
 				$t = get_term( (int) $trans_id );
-				if ( $t instanceof WP_Term ) {
+				if ( $t instanceof WP_Term && ! self::is_hidden( $t->term_id ) ) {
 					$labels[ $lang ] = $t->name;
 				}
 			}
 		}
 
 		// WPML.
-		if ( defined( 'ICL_SYSLANGS' ) && function_exists( 'apply_filters' ) ) {
+		if ( defined( 'ICL_SYSLANGS' ) ) {
 			$translations = apply_filters( 'wpml_get_element_translations', null, $term->term_taxonomy_id, 'tax_' . $term->taxonomy );
 			if ( is_array( $translations ) ) {
 				foreach ( $translations as $lang => $trans ) {
@@ -162,26 +249,7 @@ class WP_SKOS_Builder {
 						continue;
 					}
 					$t = get_term( (int) $trans->element_id );
-					if ( $t instanceof WP_Term && $t->term_id !== $term->term_id ) {
-						$labels[ $lang ] = $t->name;
-					}
-				}
-			}
-		}
-
-		// HT Language Tools: 'translation' relationship type.
-		if ( function_exists( 'htax_get_related_terms' ) && function_exists( 'htax_get_reverse_related_terms' ) ) {
-			$reg_types = function_exists( 'htax_get_registered_relationship_types' )
-				? htax_get_registered_relationship_types( true )
-				: array();
-
-			if ( isset( $reg_types['translation'] ) ) {
-				$translations = htax_get_related_terms( $term->term_id, 'translation' )
-					+ htax_get_reverse_related_terms( $term->term_id, 'translation' );
-
-				foreach ( $translations as $trans_id => $t ) {
-					$lang = (string) get_term_meta( (int) $trans_id, '_lang', true );
-					if ( $lang !== '' && $lang !== $own_lang ) {
+					if ( $t instanceof WP_Term && $t->term_id !== $term->term_id && ! self::is_hidden( $t->term_id ) ) {
 						$labels[ $lang ] = $t->name;
 					}
 				}
@@ -192,9 +260,11 @@ class WP_SKOS_Builder {
 	}
 
 	/**
-	 * Detect the BCP 47 language tag for a term.
+	 * Detect the BCP 47 language tag for a term: its Polylang or WPML language, else the
+	 * default language from Settings.
 	 *
 	 * @since 1.0.0
+	 * @param WP_Term $term Term object.
 	 */
 	private static function term_language( WP_Term $term ): string {
 		if ( function_exists( 'pll_get_term_language' ) ) {
@@ -203,11 +273,16 @@ class WP_SKOS_Builder {
 				return sanitize_key( $lang );
 			}
 		}
-		$meta_lang = (string) get_term_meta( $term->term_id, '_lang', true );
-		if ( $meta_lang !== '' ) {
-			return sanitize_key( $meta_lang );
+		if ( defined( 'ICL_SYSLANGS' ) ) {
+			$lang = apply_filters( 'wpml_element_language_code', null, array(
+				'element_id'   => $term->term_taxonomy_id,
+				'element_type' => 'tax_' . $term->taxonomy,
+			) );
+			if ( is_string( $lang ) && $lang !== '' ) {
+				return sanitize_key( $lang );
+			}
 		}
-		return WP_SKOS_Settings::get_default_language();
+		return WPSKOS_Settings::get_default_language();
 	}
 
 	// -------------------------------------------------------------------------
@@ -221,6 +296,7 @@ class WP_SKOS_Builder {
 	 * same term (as build_concept() does).
 	 *
 	 * @since 1.0.0
+	 * @param WP_Term $term Term object.
 	 * @return array{included: WP_Term[], containers: WP_Term[], synonyms: WP_Term[], custom: array<string, array{forward: WP_Term[], reverse: WP_Term[]}>}
 	 */
 	private static function fetch_relationship_data( WP_Term $term ): array {
@@ -262,10 +338,12 @@ class WP_SKOS_Builder {
 	 * All terms with any semantic relationship to $term, keyed by term_id.
 	 * Excludes parent/child (WP hierarchy) — those are skos:broader/narrower.
 	 *
-	 * Hidden HT terms are omitted for every viewer, as in skos:broader/narrower in
+	 * Hidden HT terms, and terms in taxonomies not enabled in WP-SKOS, are omitted for
+	 * every viewer, as hidden terms are in skos:broader/narrower in
 	 * build_concept() — otherwise a hidden term's existence would leak through skos:related.
 	 *
 	 * @since 1.0.0
+	 * @param WP_Term    $term     Term.
 	 * @param array|null $rel_data Pre-fetched relationship data from fetch_relationship_data(),
 	 *                             to avoid re-querying HT when the caller already has it
 	 *                             (build_concept() shares one fetch with get_typed_relations()).
@@ -277,7 +355,7 @@ class WP_SKOS_Builder {
 		}
 
 		$rel_data ??= self::fetch_relationship_data( $term );
-		$related   = array();
+		$related    = array();
 
 		// Built-in: inclusions and containers (cross-branch only; HT excludes ancestors/descendants).
 		foreach ( $rel_data['included'] as $t_id => $t ) {
@@ -298,7 +376,7 @@ class WP_SKOS_Builder {
 		}
 
 		foreach ( $related as $t_id => $t ) {
-			if ( self::is_hidden( $t_id ) ) {
+			if ( ! self::is_exposed( $t ) ) {
 				unset( $related[ $t_id ] );
 			}
 		}
@@ -315,14 +393,17 @@ class WP_SKOS_Builder {
 	 *     'container'     => [ term_id => WP_Term ],
 	 *     'synonym'       => [ term_id => WP_Term ],
 	 *     '{custom-slug}' => [ term_id => WP_Term ],  // forward direction
-	 *     '{custom-slug}_reverse' => [ ... ],          // reverse direction
+	 *     '{custom-slug}|reverse' => [ ... ],          // reverse direction ('|' can't occur in a slug)
 	 *   ]
 	 *
-	 * Hidden HT terms are omitted for every viewer, as in skos:broader/narrower in
+	 * Hidden HT terms, and terms in taxonomies not enabled in WP-SKOS, are omitted for
+	 * every viewer, as hidden terms are in skos:broader/narrower in
 	 * build_concept() — otherwise a hidden term's existence would leak through a wpskos:* sub-property.
 	 *
 	 * @since 1.0.0
+	 * @param WP_Term    $term     Term.
 	 * @param array|null $rel_data Pre-fetched relationship data; see get_related_terms().
+	 * @return array Related terms keyed by relationship type slug.
 	 */
 	public static function get_typed_relations( WP_Term $term, ?array $rel_data = null ): array {
 		if ( ! function_exists( 'htax_get_included_terms' ) ) {
@@ -330,7 +411,7 @@ class WP_SKOS_Builder {
 		}
 
 		$rel_data ??= self::fetch_relationship_data( $term );
-		$typed     = array();
+		$typed      = array();
 
 		// Synonyms: mutual inclusions. HT exposes a dedicated helper if available.
 		$synonyms = $rel_data['synonyms'];
@@ -360,7 +441,7 @@ class WP_SKOS_Builder {
 			}
 			$reverse = $dirs['reverse'];
 			if ( ! empty( $reverse ) ) {
-				$typed[ $slug . '_reverse' ] = $reverse;
+				$typed[ $slug . '|reverse' ] = $reverse;
 			}
 		}
 
@@ -368,7 +449,7 @@ class WP_SKOS_Builder {
 		// becomes empty as a result (same convention used when building each above).
 		foreach ( $typed as $slug => $terms ) {
 			foreach ( $terms as $t_id => $t ) {
-				if ( self::is_hidden( $t_id ) ) {
+				if ( ! self::is_exposed( $t ) ) {
 					unset( $terms[ $t_id ] );
 				}
 			}
@@ -388,6 +469,7 @@ class WP_SKOS_Builder {
 	 * Returns [ ['url' => '...', 'label' => '...', 'is_wikidata' => bool], ... ]
 	 *
 	 * @since 1.0.0
+	 * @param int $term_id Term ID.
 	 */
 	public static function get_close_matches( int $term_id ): array {
 		if ( ! function_exists( 'htax_get_term_uris' ) ) {
@@ -406,6 +488,8 @@ class WP_SKOS_Builder {
 				$url   = (string) ( $uri_data['url'] ?? '' );
 				$label = (string) ( $uri_data['label'] ?? '' );
 			}
+			// URIs come from other plugins' term data: http(s) only.
+			$url = esc_url_raw( $url, array( 'http', 'https' ) );
 
 			if ( $url === '' ) {
 				continue;
@@ -413,7 +497,7 @@ class WP_SKOS_Builder {
 
 			// Wikidata: document URL uses /wiki/Q…; entity URI for closeMatch is /entity/Q….
 			// www. is optional — wikidata.org/wiki/... without the subdomain is equally valid.
-			$is_wikidata = (bool) preg_match( '#^https?://(?:www\.)?wikidata\.org/wiki/(Q\d+)#', $url, $m );
+			$is_wikidata     = (bool) preg_match( '#^https?://(?:www\.)?wikidata\.org/wiki/(Q\d+)#', $url, $m );
 			$close_match_uri = $is_wikidata
 				? 'http://www.wikidata.org/entity/' . $m[1]
 				: $url;
@@ -437,6 +521,7 @@ class WP_SKOS_Builder {
 	 * omitting empty fields and skipping rows with no usable data.
 	 *
 	 * @since 1.0.0
+	 * @param WP_Term $term Term object.
 	 */
 	public static function get_locations( WP_Term $term ): array {
 		if ( ! function_exists( 'htax_get_term_locations' ) ) {
@@ -515,7 +600,44 @@ class WP_SKOS_Builder {
 	 * @return bool
 	 */
 	public static function is_hidden( int $term_id ): bool {
-		return function_exists( 'htax_is_term_hidden' ) && htax_is_term_hidden( $term_id );
+		if ( function_exists( 'htax_is_term_hidden' ) ) {
+			return htax_is_term_hidden( $term_id );
+		}
+		// HyperTaxonomy inactive: its flag is still stored. Keep hidden terms hidden rather
+		// than publish them the moment HyperTaxonomy is deactivated.
+		return (bool) get_term_meta( $term_id, '_htax_is_hidden', true );
+	}
+
+	/**
+	 * IDs of every hidden term, for get_terms( 'exclude' ): limits then apply to visible
+	 * terms only, the same for every viewer.
+	 *
+	 * @since 1.0.0
+	 * @return int[]
+	 */
+	public static function hidden_term_ids(): array {
+		if ( function_exists( 'htax_get_all_hidden_term_ids' ) ) {
+			return array_map( 'intval', (array) htax_get_all_hidden_term_ids() );
+		}
+		global $wpdb;
+		return array_map( 'intval', (array) $wpdb->get_col( $wpdb->prepare(
+			"SELECT term_id FROM {$wpdb->termmeta} WHERE meta_key = %s AND meta_value = %s",
+			'_htax_is_hidden',
+			'1'
+		) ) );
+	}
+
+	/**
+	 * Whether a related term may appear in the output: its taxonomy is enabled in
+	 * WP-SKOS settings and it is not hidden. Relationships can cross taxonomies, so a
+	 * concept in an enabled taxonomy can point at a term in one that isn't.
+	 *
+	 * @since 1.0.0
+	 * @param WP_Term $term Term.
+	 * @return bool
+	 */
+	public static function is_exposed( WP_Term $term ): bool {
+		return WPSKOS_Settings::is_taxonomy_enabled( $term->taxonomy ) && ! self::is_hidden( $term->term_id );
 	}
 
 	/**
@@ -543,21 +665,19 @@ class WP_SKOS_Builder {
 	/**
 	 * Build the full SKOS data array for a concept.
 	 *
-	 * Returns null when the term is not found, the taxonomy is not enabled, or the term
-	 * is hidden (for every viewer).
+	 * Returns null when the taxonomy is not enabled or the term is hidden (for every viewer).
 	 *
 	 * @since 1.0.0
+	 * @param WP_Term $term Term object.
 	 */
 	public static function build_concept( WP_Term $term ): ?array {
-		// Hidden term check (HT).
-		if ( self::is_hidden( $term->term_id ) ) {
+		if ( ! WPSKOS_Settings::is_taxonomy_enabled( $term->taxonomy ) || self::is_hidden( $term->term_id ) ) {
 			return null;
 		}
 
 		$taxonomy    = $term->taxonomy;
 		$concept_uri = self::concept_uri( $taxonomy, $term->slug );
 		$scheme_uri  = self::scheme_uri( $taxonomy );
-		$lang        = WP_SKOS_Settings::get_default_language();
 		$pref_labels = self::get_pref_labels( $term );
 
 		$data = array(
@@ -570,9 +690,12 @@ class WP_SKOS_Builder {
 
 		if ( ! empty( $term->description ) ) {
 			// Plain-text descriptions become skos:definition; HTML gets scopeNote.
-			$is_plain = ( $term->description === wp_strip_all_tags( $term->description ) );
-			$prop     = $is_plain ? 'skos:definition' : 'skos:scopeNote';
-			$data[ $prop ] = array( '@value' => wp_strip_all_tags( $term->description ), '@language' => $lang );
+			$is_plain      = ( $term->description === wp_strip_all_tags( $term->description ) );
+			$prop          = $is_plain ? 'skos:definition' : 'skos:scopeNote';
+			$data[ $prop ] = array(
+				'@value' => wp_strip_all_tags( $term->description ),
+				'@language' => self::term_language( $term ),
+			);
 		}
 
 		// Hierarchy. Hidden terms (HT) are omitted for every viewer so the hierarchy
@@ -588,6 +711,8 @@ class WP_SKOS_Builder {
 			'taxonomy'   => $taxonomy,
 			'parent'     => $term->term_id,
 			'hide_empty' => false,
+			// Polylang: every language, so the shared, cached output doesn't depend on the request's.
+			'lang'       => '',
 		) );
 		if ( ! empty( $children ) && ! is_wp_error( $children ) ) {
 			$narrower = array();
@@ -642,7 +767,7 @@ class WP_SKOS_Builder {
 		// Typed sub-properties (wpskos:includes, wpskos:container, wpskos:synonym, custom).
 		$typed = self::get_typed_relations( $term, $rel_data );
 		foreach ( $typed as $slug => $terms ) {
-			$is_reverse = '_reverse' === substr( $slug, -8 );
+			$is_reverse = '|reverse' === substr( $slug, -8 );
 			$base_slug  = $is_reverse ? substr( $slug, 0, -8 ) : $slug;
 			$prop_uri   = self::vocab_property_uri( $base_slug, self::type_source_site( $base_slug ) );
 
@@ -662,7 +787,10 @@ class WP_SKOS_Builder {
 			$target = htax_get_redirect_target( $term->term_id );
 			if ( $target instanceof WP_Term ) {
 				$data['owl:deprecated'] = true;
-				$data['dct:isReplacedBy'] = array( '@id' => self::concept_uri( $target->taxonomy, $target->slug ) );
+				// Name the replacement only if it has a concept URI of its own here.
+				if ( self::is_exposed( $target ) ) {
+					$data['dct:isReplacedBy'] = array( '@id' => self::concept_uri( $target->taxonomy, $target->slug ) );
+				}
 			}
 		}
 
@@ -698,7 +826,10 @@ class WP_SKOS_Builder {
 		// Term archive URL.
 		$archive_url = get_term_link( $term );
 		if ( ! is_wp_error( $archive_url ) ) {
-			$data['rdfs:seeAlso'][] = array( '@id' => $archive_url, '@type' => 'foaf:Document' );
+			$data['rdfs:seeAlso'][] = array(
+				'@id' => $archive_url,
+				'@type' => 'foaf:Document',
+			);
 		}
 
 		// Discovery link to document search endpoint.
@@ -717,6 +848,47 @@ class WP_SKOS_Builder {
 	}
 
 	/**
+	 * The term IDs that make up a concept's archive: with HyperTaxonomy, its expansion
+	 * (descendants, inclusions, group-based expansion, and terms that redirect to it, as in
+	 * the search index) without hidden terms; without it, the term and its children.
+	 * Terms in taxonomies not enabled here are left out.
+	 *
+	 * Shared by document search and dct:modified, which must describe the same archive.
+	 *
+	 * @since 1.0.0
+	 * @param WP_Term $term Concept term.
+	 * @return int[]
+	 */
+	public static function archive_term_ids( WP_Term $term ): array {
+		$ids = array();
+		if ( function_exists( 'htax_get_expanded_term_ids' ) ) {
+			$ids = array_map( 'intval', (array) htax_get_expanded_term_ids( $term->term_id, true ) );
+			if ( ! empty( $ids ) && function_exists( 'htax_remove_hidden_term_ids' ) ) {
+				$ids = htax_remove_hidden_term_ids( $ids );
+			}
+		} else {
+			$ids      = array( $term->term_id );
+			$children = is_taxonomy_hierarchical( $term->taxonomy ) ? get_term_children( $term->term_id, $term->taxonomy ) : array();
+			if ( ! is_wp_error( $children ) ) {
+				$ids = array_merge( $ids, array_map( 'intval', $children ) );
+			}
+		}
+
+		$ids = array_values( array_unique( array_map( 'intval', $ids ) ) );
+		if ( empty( $ids ) ) {
+			return array();
+		}
+		_prime_term_caches( $ids );
+		return array_values( array_filter(
+			$ids,
+			static function ( int $id ): bool {
+				$t = get_term( $id );
+				return $t instanceof WP_Term && WPSKOS_Settings::is_taxonomy_enabled( $t->taxonomy );
+			}
+		) );
+	}
+
+	/**
 	 * Most recent post-modified time across the concept's archive, as ISO 8601 (GMT),
 	 * or null when the archive has no published posts.
 	 *
@@ -725,27 +897,12 @@ class WP_SKOS_Builder {
 	 * term's archive page. Computed live (one indexed MAX query); see inject_modified().
 	 *
 	 * @since 1.0.0
+	 * @param WP_Term $term Term object.
 	 */
 	public static function get_modified_date( WP_Term $term ): ?string {
 		global $wpdb;
 
-		$term_ids = array();
-		if ( function_exists( 'htax_get_expanded_term_ids' ) ) {
-			// Pass true to also fold in terms that redirect to this one, matching
-			// WP_SKOS_Document_Search::expand_term_ids() — both are documented as
-			// reflecting "the concept's archive," so they must expand identically.
-			$term_ids = htax_get_expanded_term_ids( $term->term_id, true );
-		}
-		if ( empty( $term_ids ) ) {
-			$term_ids = array( $term->term_id );
-			if ( is_taxonomy_hierarchical( $term->taxonomy ) ) {
-				$children = get_term_children( $term->term_id, $term->taxonomy );
-				if ( ! is_wp_error( $children ) ) {
-					$term_ids = array_merge( $term_ids, $children );
-				}
-			}
-		}
-		$term_ids = array_values( array_unique( array_map( 'intval', $term_ids ) ) );
+		$term_ids = self::archive_term_ids( $term );
 		if ( empty( $term_ids ) ) {
 			return null;
 		}
@@ -774,6 +931,41 @@ class WP_SKOS_Builder {
 	}
 
 	/**
+	 * A JSON-LD document holding one node: the @context plus a one-node @graph.
+	 *
+	 * @since 1.0.0
+	 * @param array $node JSON-LD node.
+	 * @return array
+	 */
+	public static function jsonld_document( array $node ): array {
+		return array(
+			'@context' => self::jsonld_context(),
+			'@graph'   => array( $node ),
+		);
+	}
+
+	/**
+	 * A taxonomy's concept scheme document, cached like concept documents.
+	 *
+	 * @since 1.0.0
+	 * @param string $taxonomy Taxonomy.
+	 * @return array|null Null when the taxonomy isn't enabled.
+	 */
+	public static function scheme_document( string $taxonomy ): ?array {
+		$cache_key = self::cache_key_scheme( $taxonomy );
+		$document  = get_transient( $cache_key );
+		if ( false === $document ) {
+			$data = self::build_scheme( $taxonomy );
+			if ( null === $data ) {
+				return null;
+			}
+			$document = self::jsonld_document( $data );
+			set_transient( $cache_key, $document, self::CACHE_TTL );
+		}
+		return $document;
+	}
+
+	/**
 	 * A concept's JSON-LD document, from the cache or freshly built and cached.
 	 *
 	 * Shared by the concept URI and the Skosmos API's data endpoint. The cached copy
@@ -784,6 +976,11 @@ class WP_SKOS_Builder {
 	 * @return array|null The document, or null when the term can't be built as a concept.
 	 */
 	public static function concept_document( WP_Term $term ): ?array {
+		// Before the cache: a term hidden without HyperTaxonomy's hook firing (an import,
+		// WP-CLI, a direct meta update) must not be served from a cached document.
+		if ( self::is_hidden( $term->term_id ) ) {
+			return null;
+		}
 		$cache_key = self::cache_key_concept( $term->term_id );
 		$document  = get_transient( $cache_key );
 		if ( false === $document ) {
@@ -791,10 +988,7 @@ class WP_SKOS_Builder {
 			if ( null === $data ) {
 				return null;
 			}
-			$document = array(
-				'@context' => self::jsonld_context(),
-				'@graph'   => array( $data ),
-			);
+			$document = self::jsonld_document( $data );
 			set_transient( $cache_key, $document, self::CACHE_TTL );
 		}
 		return self::inject_modified( $document, $term );
@@ -808,6 +1002,8 @@ class WP_SKOS_Builder {
 	 * retrieval, on every response. Operates on the first node of the response @graph.
 	 *
 	 * @since 1.0.0
+	 * @param array   $response Concept JSON-LD document.
+	 * @param WP_Term $term     Term object.
 	 */
 	public static function inject_modified( array $response, WP_Term $term ): array {
 		$modified = self::get_modified_date( $term );
@@ -821,6 +1017,7 @@ class WP_SKOS_Builder {
 	 * Build the SKOS ConceptScheme for a taxonomy.
 	 *
 	 * @since 1.0.0
+	 * @param string $taxonomy Taxonomy slug.
 	 */
 	public static function build_scheme( string $taxonomy ): ?array {
 		$tax_obj = get_taxonomy( $taxonomy );
@@ -834,6 +1031,8 @@ class WP_SKOS_Builder {
 			'taxonomy'   => $taxonomy,
 			'parent'     => 0,
 			'hide_empty' => false,
+			// Polylang: every language, so the shared, cached output doesn't depend on the request's.
+			'lang'       => '',
 		) );
 		if ( is_wp_error( $top_terms ) ) {
 			$top_terms = array();
@@ -841,15 +1040,18 @@ class WP_SKOS_Builder {
 
 		$has_top_concepts = array_map(
 			fn( $t ) => array( '@id' => self::concept_uri( $taxonomy, $t->slug ) ),
-			$top_terms
+			array_values( array_filter( $top_terms, fn( $t ) => ! self::is_hidden( $t->term_id ) ) )
 		);
 
-		$lang = WP_SKOS_Settings::get_default_language();
+		$lang = WPSKOS_Settings::get_default_language();
 
 		return array(
 			'@type'             => 'skos:ConceptScheme',
 			'@id'               => $scheme_uri,
-			'skos:prefLabel'    => array( '@value' => $tax_obj->label, '@language' => $lang ),
+			'skos:prefLabel'    => array(
+				'@value' => $tax_obj->label,
+				'@language' => $lang,
+			),
 			'skos:hasTopConcept' => $has_top_concepts,
 		);
 	}
@@ -869,6 +1071,7 @@ class WP_SKOS_Builder {
 	 * group is hidden (for every viewer).
 	 *
 	 * @since 1.0.0
+	 * @param WP_Term $group Group term object.
 	 */
 	public static function build_collection( WP_Term $group ): ?array {
 		if ( ! taxonomy_exists( 'group' ) ) {
@@ -894,6 +1097,8 @@ class WP_SKOS_Builder {
 			'taxonomy'   => 'group',
 			'parent'     => $group->term_id,
 			'hide_empty' => false,
+			// Polylang: every language, so the shared, cached output doesn't depend on the request's.
+			'lang'       => '',
 		) );
 		if ( ! is_wp_error( $child_groups ) ) {
 			foreach ( $child_groups as $child ) {
@@ -932,7 +1137,7 @@ class WP_SKOS_Builder {
 			if ( ! ( $member instanceof WP_Term ) ) {
 				continue;
 			}
-			if ( ! WP_SKOS_Settings::is_taxonomy_enabled( $member->taxonomy ) ) {
+			if ( ! WPSKOS_Settings::is_taxonomy_enabled( $member->taxonomy ) ) {
 				continue;
 			}
 			// HyperTaxonomy ignores a taxonomy's stored memberships while its Group Assignment is off.
@@ -956,6 +1161,7 @@ class WP_SKOS_Builder {
 	 * Build the OWL property declaration for a vocabulary property.
 	 *
 	 * @since 1.0.0
+	 * @param string $slug Relationship type slug.
 	 */
 	public static function build_vocab_property( string $slug ): ?array {
 		$uri = self::vocab_property_uri( $slug );
@@ -998,8 +1204,9 @@ class WP_SKOS_Builder {
 				$types = htax_get_registered_relationship_types( true );
 
 				// Reverse (inverse) property of a non-symmetric custom type:
-				// /wp-skos/vocab/{base}_reverse declares the owl:inverseOf the base.
-				if ( '_reverse' === substr( $slug, -8 ) ) {
+				// /wp-skos/vocab/{base}_reverse declares the owl:inverseOf the base. A type
+				// whose own slug ends in _reverse is served as itself.
+				if ( ! isset( $types[ $slug ] ) && '_reverse' === substr( $slug, -8 ) ) {
 					$base_slug = substr( $slug, 0, -8 );
 					if ( ! isset( $types[ $base_slug ] ) ) {
 						return null;
@@ -1024,9 +1231,9 @@ class WP_SKOS_Builder {
 				if ( ! isset( $types[ $slug ] ) ) {
 					return null;
 				}
-				$type        = $types[ $slug ];
+				$type         = $types[ $slug ];
 				$is_symmetric = (bool) ( $type['symmetric'] ?? false );
-				$parent_prop = $is_symmetric
+				$parent_prop  = $is_symmetric
 					? 'http://www.w3.org/2004/02/skos/core#related'
 					: 'http://www.w3.org/2004/02/skos/core#semanticRelation';
 
@@ -1076,11 +1283,15 @@ class WP_SKOS_Builder {
 	 * Convert a [ lang => label ] map to JSON-LD language-tagged literal array.
 	 *
 	 * @since 1.0.0
+	 * @param array $labels Labels, keyed by language code.
 	 */
 	public static function labels_to_jsonld( array $labels ): array {
 		$out = array();
 		foreach ( $labels as $lang => $value ) {
-			$out[] = array( '@value' => $value, '@language' => $lang );
+			$out[] = array(
+				'@value' => $value,
+				'@language' => $lang,
+			);
 		}
 		return $out;
 	}
@@ -1093,6 +1304,7 @@ class WP_SKOS_Builder {
 	 * Return the source_site for a custom type, if it was delegated from a TC peer.
 	 *
 	 * @since 1.0.0
+	 * @param string $slug Relationship type slug.
 	 */
 	private static function type_source_site( string $slug ): string {
 		if ( ! function_exists( 'htax_get_registered_relationship_types' ) ) {
@@ -1107,6 +1319,49 @@ class WP_SKOS_Builder {
 	// -------------------------------------------------------------------------
 
 	/**
+	 * The request path relative to the site's home URL, without a trailing slash.
+	 *
+	 * @since 1.0.0
+	 * @return string
+	 */
+	public static function request_path(): string {
+		$uri  = isset( $_SERVER['REQUEST_URI'] ) ? esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '';
+		$path = (string) wp_parse_url( $uri, PHP_URL_PATH );
+		$home = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
+
+		if ( '' !== $home && 0 === strpos( $path, $home . '/' ) ) {
+			$path = substr( $path, strlen( $home ) );
+		}
+
+		return rtrim( $path, '/' );
+	}
+
+	/**
+	 * Whether this is a HEAD request (headers only).
+	 *
+	 * @since 1.0.0
+	 * @return bool
+	 */
+	public static function is_head_request(): bool {
+		return isset( $_SERVER['REQUEST_METHOD'] ) && 'HEAD' === $_SERVER['REQUEST_METHOD'];
+	}
+
+	/**
+	 * Send headers for a successful response, replacing the no-cache headers of the 404.
+	 *
+	 * @since 1.0.0
+	 * @param string $content_type Content-Type header value.
+	 */
+	public static function send_success_headers( string $content_type ): void {
+		status_header( 200 );
+		header_remove( 'Expires' );
+		header_remove( 'Pragma' );
+		header( 'Content-Type: ' . $content_type );
+		header( 'Cache-Control: public, max-age=3600' );
+		header( 'X-Content-Type-Options: nosniff' );
+	}
+
+	/**
 	 * Send a JSON-LD response and stop.
 	 *
 	 * @since 1.0.0
@@ -1116,6 +1371,9 @@ class WP_SKOS_Builder {
 	public static function jsonld_response( array $data, int $status = 200 ): void {
 		status_header( $status );
 		header( 'Content-Type: application/ld+json; charset=utf-8' );
+		header( 'X-Content-Type-Options: nosniff' );
+		// Concept URIs answer browsers with a redirect to the archive: vary on Accept.
+		header( 'Vary: Accept' );
 		echo wp_json_encode( $data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
 		exit;
 	}
@@ -1130,6 +1388,7 @@ class WP_SKOS_Builder {
 	public static function error_response( string $message, int $status = 404 ): void {
 		status_header( $status );
 		header( 'Content-Type: application/json; charset=utf-8' );
+		header( 'X-Content-Type-Options: nosniff' );
 		echo wp_json_encode( array( 'error' => $message ) );
 		exit;
 	}
@@ -1142,10 +1401,15 @@ class WP_SKOS_Builder {
 // Anything that can change a concept document, including a neighbor's. Some of these
 // are HyperTaxonomy's, and only fire when it's active; a HyperTaxonomy settings save covers
 // its feature flags (such as Group Assignment), which decide what HyperTaxonomy reports.
+// A merge deletes its source terms inside a database transaction, so delete_term flushes
+// before the merge is committed: with a persistent object cache, a document built in that
+// moment would hold the old data. htax_after_merge_terms flushes again once it is committed.
 foreach ( array(
 	'saved_term',
 	'delete_term',
+	'add_option_wpskos_settings',
 	'update_option_wpskos_settings',
+	'add_option_htax_settings',
 	'update_option_htax_settings',
 	'htax_includes_changed',
 	'htax_containers_changed',
@@ -1158,13 +1422,14 @@ foreach ( array(
 	'htax_relationship_deleted',
 	'htax_redirect_changed',
 	'htax_redirect_removed',
+	'htax_after_merge_terms',
 	'htax_term_visibility_changed',
 	'htax_term_uris_changed',
 	'htax_term_locations_changed',
 ) as $wpskos_hook ) {
-	add_action( $wpskos_hook, array( 'WP_SKOS_Builder', 'flush_cache' ), 10, 0 );
+	add_action( $wpskos_hook, array( 'WPSKOS_Builder', 'flush_cache' ), 10, 0 );
 }
 unset( $wpskos_hook );
 
 // dct:modified is computed live from the archive's most recent post-modified date —
-// see WP_SKOS_Builder::get_modified_date() / inject_modified(). No term meta is stored.
+// see WPSKOS_Builder::get_modified_date() / inject_modified(). No term meta is stored.

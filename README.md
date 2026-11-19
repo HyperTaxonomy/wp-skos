@@ -11,14 +11,14 @@ Exposes WordPress taxonomies as SKOS concept schemes through concept URIs and a 
 - Document search endpoint — accepts concept URIs, returns relevance-ordered JSON-LD `schema:Article` results with `Link` pagination headers
 - HyperTaxonomy integration: `skos:related`, `skos:closeMatch`, `schema:location`, deprecated terms, term groups (`skos:Collection`), hidden term filtering, custom typed sub-properties
 - Multilingual `skos:prefLabel` via Polylang or WPML
-- Transient cache keyed by term ID + auth state; replaced automatically on term, relationship and visibility changes
+- Transient cache keyed by term ID (the same document for every viewer); replaced automatically on term, relationship and visibility changes
 - Generated `llms.txt` guide and RFC 9727 API catalog for AI agents and other API clients
 - Whole-vocabulary JSON-LD export, for local indexes and for loading into a triple store such as Fuseki, from which Skosmos can read
 - Python SKOS → HyperTaxonomy import converter
 
 ## Requirements
 
-- WordPress 5.0+
+- WordPress 5.3+
 - PHP 7.4+
 - Pretty permalinks enabled
 

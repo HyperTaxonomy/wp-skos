@@ -3,7 +3,7 @@
  * Document search endpoint.
  *
  *   GET /wp-json/wp-skos/v1/posts
- *       ?concept=URI&concept=URI&operator=AND|OR&page=1&per_page=20
+ *       ?concept[]=URI&concept[]=URI&operator=AND|OR&page=1&per_page=20
  *
  * Accepts SKOS concept URIs, resolves to WP term IDs, applies HT expansion,
  * and returns relevance-scored documents as JSON-LD.
@@ -11,6 +11,7 @@
  * Without HT: queries WP_Query with the exact term IDs, ordered by date.
  * With HT: expands inclusions and hierarchy before querying.
  *
+ * @package WP_SKOS
  * @since 1.0.0
  */
 
@@ -18,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-class WP_SKOS_Document_Search {
+class WPSKOS_Document_Search {
 
 	/**
 	 * Hook the REST route registration.
@@ -40,9 +41,11 @@ class WP_SKOS_Document_Search {
 			'callback'            => array( __CLASS__, 'handle' ),
 			'permission_callback' => '__return_true',
 			'args'                => array(
+				// Anyone can call this route: each concept costs term lookups and expansion.
 				'concept'  => array(
 					'type'     => 'array',
 					'items'    => array( 'type' => 'string' ),
+					'maxItems' => 50,
 					'required' => true,
 				),
 				'operator' => array(
@@ -63,7 +66,11 @@ class WP_SKOS_Document_Search {
 				// the specific peer topology is intentionally not exposed here.
 				'platforms'  => array(
 					'type'        => 'array',
-					'items'       => array( 'type' => 'string' ),
+					'items'       => array(
+						'type' => 'string',
+						'enum' => array( 'wordpress', 'feed' ),
+					),
+					'maxItems'    => 2,
 					'default'     => array(),
 					'description' => __( 'Peer platform types for external documents (e.g. wordpress, feed). Empty = all supported.', 'wp-skos' ),
 				),
@@ -71,6 +78,7 @@ class WP_SKOS_Document_Search {
 					'type'        => 'integer',
 					'default'     => 0,
 					'minimum'     => 0,
+					'maximum'     => 5,
 					'description' => __( 'FOAF traversal depth for external documents. 0 = direct peers only.', 'wp-skos' ),
 				),
 			),
@@ -81,9 +89,11 @@ class WP_SKOS_Document_Search {
 	 * Run a document search and return the matching posts.
 	 *
 	 * @since 1.0.0
+	 * @param WP_REST_Request $request REST request.
 	 */
 	public static function handle( WP_REST_Request $request ): WP_REST_Response {
-		$concept_uris = (array) $request->get_param( 'concept' );
+		// At most 50, also enforced here: REST schema maxItems is checked only on WordPress 5.5+.
+		$concept_uris = array_slice( array_values( array_filter( (array) $request->get_param( 'concept' ), 'is_string' ) ), 0, 50 );
 		$operator     = strtoupper( (string) $request->get_param( 'operator' ) );
 		$page         = max( 1, (int) $request->get_param( 'page' ) );
 		$per_page     = max( 1, min( 100, (int) $request->get_param( 'per_page' ) ) );
@@ -95,7 +105,7 @@ class WP_SKOS_Document_Search {
 		// Resolve URIs → WP_Term objects. Track which URIs mapped to which terms.
 		$resolved_terms = array(); // [ uri => WP_Term ]
 		foreach ( $concept_uris as $uri ) {
-			$term = self::resolve_concept_uri( (string) $uri );
+			$term = WPSKOS_Builder::resolve_concept_uri( (string) $uri );
 			if ( $term instanceof WP_Term ) {
 				$resolved_terms[ (string) $uri ] = $term;
 			}
@@ -105,7 +115,7 @@ class WP_SKOS_Document_Search {
 		// documents reveal them and results are the same for everyone. A no-op when
 		// HyperTaxonomy isn't active.
 		foreach ( $resolved_terms as $uri => $term ) {
-			if ( WP_SKOS_Builder::is_hidden( $term->term_id ) ) {
+			if ( WPSKOS_Builder::is_hidden( $term->term_id ) ) {
 				unset( $resolved_terms[ $uri ] );
 			}
 		}
@@ -115,7 +125,7 @@ class WP_SKOS_Document_Search {
 				self::build_envelope( array(), 0, $page, $per_page ),
 				200
 			);
-			self::add_link_headers( $response, array_map( 'strval', $concept_uris ), $operator, $page, $per_page, 0 );
+			self::add_link_headers( $response, $request, $concept_uris, $operator, $page, $per_page, 0 );
 			return $response;
 		}
 
@@ -123,7 +133,7 @@ class WP_SKOS_Document_Search {
 		$expanded_per_concept = array();
 		$all_expanded_ids     = array();
 		foreach ( $resolved_terms as $uri => $term ) {
-			$ids = self::expand_term_ids( $term );
+			$ids                          = WPSKOS_Builder::archive_term_ids( $term );
 			$expanded_per_concept[ $uri ] = $ids;
 			$all_expanded_ids             = array_merge( $all_expanded_ids, $ids );
 		}
@@ -167,14 +177,14 @@ class WP_SKOS_Document_Search {
 
 		// The taxonomies of the queried concepts gate which relationship types count
 		// toward relevance, per their enabled features.
-		$taxonomies  = array();
+		$taxonomies = array();
 		foreach ( $resolved_terms as $term ) {
 			$taxonomies[ $term->taxonomy ] = true;
 		}
 		$page_ids = self::ranked_page_ids( $candidate_sql, $all_expanded_ids, array_keys( $taxonomies ), $per_page, ( $page - 1 ) * $per_page );
 
 		// Load the page's posts, preserving rank order.
-		$posts    = array();
+		$posts = array();
 		foreach ( $page_ids as $pid ) {
 			$post = get_post( $pid );
 			if ( $post instanceof WP_Post ) {
@@ -193,14 +203,14 @@ class WP_SKOS_Document_Search {
 			'foaf_depth' => max( 0, (int) $request->get_param( 'foaf_depth' ) ),
 			'per_page'   => $per_page,
 		);
-		$results = self::append_external_documents( $results, $resolved_terms, $page, $per_page, $external_args, $operator );
+		$results       = self::append_external_documents( $results, $resolved_terms, $page, $per_page, $external_args, $operator );
 
 		$response = new WP_REST_Response(
 			self::build_envelope( $results, $total, $page, $per_page ),
 			200
 		);
 
-		self::add_link_headers( $response, $resolved_uris, $operator, $page, $per_page, $total );
+		self::add_link_headers( $response, $request, $resolved_uris, $operator, $page, $per_page, $total );
 
 		return $response;
 	}
@@ -226,6 +236,7 @@ class WP_SKOS_Document_Search {
 		$query->query( array(
 			'post_type'           => 'post',
 			'post_status'         => 'publish',
+			'has_password'        => false,
 			'tax_query'           => $tax_query,
 			'fields'              => 'ids',
 			'posts_per_page'      => -1,
@@ -324,8 +335,8 @@ class WP_SKOS_Document_Search {
 		$gate_params = array();
 		$gate_parts  = array();
 		foreach ( $taxonomies as $tax ) {
-			$allowed = self::allowed_rel_types( (string) $tax );
-			$rel_ph  = implode( ',', array_fill( 0, count( $allowed ), '%s' ) );
+			$allowed       = self::allowed_rel_types( (string) $tax );
+			$rel_ph        = implode( ',', array_fill( 0, count( $allowed ), '%s' ) );
 			$gate_parts[]  = "(taxonomy = %s AND relationship_type IN ($rel_ph))";
 			$gate_params[] = (string) $tax;
 			foreach ( $allowed as $rt ) {
@@ -370,7 +381,7 @@ class WP_SKOS_Document_Search {
 	 * enabled HyperTaxonomy features (matching HyperTaxonomy's own scoring gate).
 	 *
 	 * @since 1.0.0
-	 * @param string $taxonomy
+	 * @param string $taxonomy Taxonomy slug.
 	 * @return string[]
 	 */
 	private static function allowed_rel_types( string $taxonomy ): array {
@@ -390,70 +401,6 @@ class WP_SKOS_Document_Search {
 	}
 
 	/**
-	 * Resolve a concept URI to a WP_Term.
-	 *
-	 * Parses taxonomy and slug from pattern
-	 * {home_url}/wp-skos/concept/{taxonomy}/{slug} and looks the term up
-	 * within its own taxonomy (URIs are taxonomy-qualified).
-	 *
-	 * @since 1.0.0
-	 */
-	private static function resolve_concept_uri( string $uri ): ?WP_Term {
-		$home = rtrim( home_url(), '/' );
-		// Use ~ as the delimiter: the character classes below contain '#', which would
-		// otherwise collide with a '#' delimiter and break the pattern.
-		$pattern = '~^' . preg_quote( $home . '/wp-skos/concept/', '~' ) . '([^/?#]+)/([^/?#]+)~';
-
-		if ( ! preg_match( $pattern, $uri, $m ) ) {
-			return null;
-		}
-
-		$taxonomy = sanitize_key( rawurldecode( $m[1] ) );
-		$slug     = rawurldecode( $m[2] );
-
-		if ( ! WP_SKOS_Settings::is_taxonomy_enabled( $taxonomy ) ) {
-			return null;
-		}
-
-		$term = get_term_by( 'slug', $slug, $taxonomy );
-		return $term instanceof WP_Term ? $term : null;
-	}
-
-	/**
-	 * Return an array of WP term IDs covering the concept and its HT expansion.
-	 *
-	 * With HT active: uses htax_get_expanded_term_ids() — the canonical archive
-	 * expansion (term + WP descendants + fully expanded HT inclusions and group-based
-	 * expansion) — with hidden terms left out for every viewer, so the candidate posts
-	 * are the same for everyone. Without HT, falls back to the term + WP children.
-	 *
-	 * @since 1.0.0
-	 * @return int[]
-	 */
-	private static function expand_term_ids( WP_Term $term ): array {
-		if ( function_exists( 'htax_get_expanded_term_ids' ) ) {
-			// Include redirect sources so querying a target also returns the
-			// redirecting terms' posts, matching the HyperTaxonomy search index.
-			$ids = htax_get_expanded_term_ids( $term->term_id, true );
-			if ( ! empty( $ids ) ) {
-				$ids = array_unique( array_map( 'intval', $ids ) );
-				return function_exists( 'htax_remove_hidden_term_ids' ) ? htax_remove_hidden_term_ids( $ids ) : $ids;
-			}
-		}
-
-		// Fallback: term + WP hierarchy only.
-		$ids      = array( $term->term_id );
-		$children = get_term_children( $term->term_id, $term->taxonomy );
-		if ( ! is_wp_error( $children ) ) {
-			foreach ( $children as $child_id ) {
-				$ids[] = (int) $child_id;
-			}
-		}
-
-		return array_unique( $ids );
-	}
-
-	/**
 	 * Build the local schema:Article result items for a page of posts.
 	 *
 	 * Each item's dct:subject lists only the queried concepts the post actually
@@ -461,7 +408,7 @@ class WP_SKOS_Document_Search {
 	 * OR a post may match a subset of the concepts.
 	 *
 	 * @since 1.0.0
-	 * @param WP_Post[] $posts
+	 * @param WP_Post[] $posts                Posts to render.
 	 * @param array     $expanded_per_concept Concept URI => expanded term IDs.
 	 * @return array[]
 	 */
@@ -534,8 +481,8 @@ class WP_SKOS_Document_Search {
 	 * @since 1.0.0
 	 * @param array[]               $results        Local results to append to.
 	 * @param array<string,WP_Term> $resolved_terms Visible concept URI => term map.
-	 * @param int                   $page
-	 * @param int                   $per_page
+	 * @param int                   $page           Page number, 1-based.
+	 * @param int                   $per_page       Items per page.
 	 * @param array                 $args           Opaque scope hints for HT's getter.
 	 * @param string                $operator       'AND' keeps only documents matching every
 	 *                                              concept; 'OR' (default) keeps the union.
@@ -558,7 +505,10 @@ class WP_SKOS_Document_Search {
 					continue;
 				}
 				if ( ! isset( $by_url[ $url ] ) ) {
-					$by_url[ $url ] = array( 'post' => $doc, 'subjects' => array() );
+					$by_url[ $url ] = array(
+						'post' => $doc,
+						'subjects' => array(),
+					);
 				} elseif ( (float) ( $doc['score'] ?? 0 ) > (float) ( $by_url[ $url ]['post']['score'] ?? 0 ) ) {
 					$by_url[ $url ]['post'] = $doc;
 				}
@@ -606,7 +556,7 @@ class WP_SKOS_Document_Search {
 	}
 
 	/**
-	 * Convert a normalized peer post (tc_external_normalize_post shape, as returned
+	 * Convert a normalized peer post (tconn_external_normalize_post shape, as returned
 	 * through HT's htax_get_term_external_posts) into a foaf:Document JSON-LD array.
 	 *
 	 * @since 1.0.0
@@ -622,7 +572,8 @@ class WP_SKOS_Document_Search {
 
 		$doc = array(
 			'@type'       => 'foaf:Document',
-			'@id'         => (string) $post['url'],
+			// URLs can come from peer sites: http(s) only.
+			'@id'         => esc_url_raw( (string) $post['url'], array( 'http', 'https' ) ),
 			'dct:title'   => (string) ( $post['title'] ?? '' ),
 			'dct:subject' => $subjects,
 		);
@@ -641,11 +592,11 @@ class WP_SKOS_Document_Search {
 		}
 
 		if ( ! empty( $post['thumbnail_url'] ) ) {
-			$doc['schema:image'] = (string) $post['thumbnail_url'];
+			$doc['schema:image'] = esc_url_raw( (string) $post['thumbnail_url'], array( 'http', 'https' ) );
 		}
 
 		if ( ! empty( $post['origin'] ) ) {
-			$doc['foaf:homepage'] = (string) $post['origin'];
+			$doc['foaf:homepage'] = esc_url_raw( (string) $post['origin'], array( 'http', 'https' ) );
 		}
 
 		return $doc;
@@ -655,7 +606,10 @@ class WP_SKOS_Document_Search {
 	 * Build the JSON-LD response envelope.
 	 *
 	 * @since 1.0.0
-	 * @param array[] $results
+	 * @param array[] $results  Result items for the page.
+	 * @param int     $total    Total number of matching posts.
+	 * @param int     $page     Page number, 1-based.
+	 * @param int     $per_page Results per page.
 	 */
 	private static function build_envelope( array $results, int $total, int $page, int $per_page ): array {
 		$context = array(
@@ -678,24 +632,37 @@ class WP_SKOS_Document_Search {
 	 * Set RFC 5988 pagination Link headers on the response.
 	 *
 	 * Emits rel="self" plus rel="first"/"prev"/"next"/"last" as applicable, each
-	 * pointing at this endpoint with the same concept/operator/per_page params and
-	 * the appropriate page. All links are combined into a single comma-joined
-	 * Link header value.
+	 * pointing at this endpoint with the same parameters and the appropriate page.
+	 * All links are combined into a single comma-joined Link header value.
 	 *
 	 * @since 1.0.0
-	 * @param string[] $concept_uris
+	 * @param WP_REST_Response $response     Response to add the header to.
+	 * @param WP_REST_Request  $request      The request, for its external-document parameters.
+	 * @param string[]         $concept_uris Concept URIs searched for.
+	 * @param string           $operator     AND or OR.
+	 * @param int              $page         Current page.
+	 * @param int              $per_page     Results per page.
+	 * @param int              $total        Total results.
 	 */
-	private static function add_link_headers( WP_REST_Response $response, array $concept_uris, string $operator, int $page, int $per_page, int $total ): void {
+	private static function add_link_headers( WP_REST_Response $response, WP_REST_Request $request, array $concept_uris, string $operator, int $page, int $per_page, int $total ): void {
 		$total_pages = $per_page > 0 ? (int) ceil( $total / $per_page ) : 0;
 		$base        = rest_url( 'wp-skos/v1/posts' );
+		$platforms   = array_values( array_filter( (array) $request->get_param( 'platforms' ), 'is_string' ) );
+		$foaf_depth  = (int) $request->get_param( 'foaf_depth' );
 
-		$build = static function ( int $target_page ) use ( $base, $concept_uris, $operator, $per_page ): string {
+		$build = static function ( int $target_page ) use ( $base, $concept_uris, $operator, $per_page, $platforms, $foaf_depth ): string {
 			$args = array(
-				'concept'  => $concept_uris,
+				'concept'  => array_map( 'rawurlencode', $concept_uris ),
 				'operator' => $operator,
 				'per_page' => $per_page,
 				'page'     => $target_page,
 			);
+			if ( $platforms ) {
+				$args['platforms'] = $platforms;
+			}
+			if ( $foaf_depth > 0 ) {
+				$args['foaf_depth'] = $foaf_depth;
+			}
 			return add_query_arg( $args, $base );
 		};
 

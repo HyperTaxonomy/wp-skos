@@ -78,3 +78,6 @@ venv/
 
 # Local QA docs (reference the private test sites)
 docs/TEST-PLAN.md
+
+# Knowledge-graph output (graphify)
+graphify-out/

@@ -16,13 +16,16 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * @since 1.0.0
  */
-class WP_SKOS_Export {
+class WPSKOS_Export {
 
 	/** Terms loaded per query, so a large taxonomy doesn't load every term object at once. */
 	const BATCH_SIZE = 200;
 
 	/** Seconds after which a lock is treated as abandoned, as when a server kills the request. */
 	const LOCK_TTL = 600;
+
+	/** Seconds after an export ends before the same vocabulary can be exported again. */
+	const COOLDOWN = 60;
 
 	/**
 	 * Hook the export handler.
@@ -51,12 +54,12 @@ class WP_SKOS_Export {
 	 * @since 1.0.0
 	 */
 	public static function dispatch(): void {
-		if ( ! is_404() || ! preg_match( '#^/wp-skos/export/([a-z0-9_-]+)\.jsonld$#', WP_SKOS_Agent_Discovery::request_path(), $matches ) ) {
+		if ( ! is_404() || ! preg_match( '#^/wp-skos/export/([a-z0-9_-]+)\.jsonld$#', WPSKOS_Builder::request_path(), $matches ) ) {
 			return;
 		}
 
 		$taxonomy = $matches[1];
-		if ( ! WP_SKOS_Settings::is_taxonomy_enabled( $taxonomy ) || ! taxonomy_exists( $taxonomy ) ) {
+		if ( ! WPSKOS_Settings::is_taxonomy_enabled( $taxonomy ) || ! taxonomy_exists( $taxonomy ) ) {
 			return;
 		}
 
@@ -74,7 +77,15 @@ class WP_SKOS_Export {
 			return;
 		}
 
-		$is_head = isset( $_SERVER['REQUEST_METHOD'] ) && 'HEAD' === $_SERVER['REQUEST_METHOD'];
+		$is_head = WPSKOS_Builder::is_head_request();
+
+		// Back-to-back exports of one vocabulary would rebuild the same file each time.
+		if ( ! $is_head && false !== get_transient( 'wpskos_export_recent_' . md5( $taxonomy ) ) ) {
+			status_header( 429 );
+			header( 'Retry-After: ' . self::COOLDOWN );
+			header( 'Cache-Control: no-store' );
+			WPSKOS_Builder::error_response( __( 'This vocabulary was exported moments ago. Try again in a minute.', 'wp-skos' ), 429 );
+		}
 
 		// Run one export per taxonomy at a time, or repeated requests to this public URL
 		// could tie up every PHP worker.
@@ -82,16 +93,11 @@ class WP_SKOS_Export {
 			status_header( 503 );
 			header( 'Retry-After: 60' );
 			header( 'Cache-Control: no-store' );
-			WP_SKOS_Builder::error_response( __( 'An export of this vocabulary is already running. Try again shortly.', 'wp-skos' ), 503 );
+			WPSKOS_Builder::error_response( __( 'An export of this vocabulary is already running. Try again shortly.', 'wp-skos' ), 503 );
 		}
 
-		status_header( 200 );
-		header_remove( 'Expires' );
-		header_remove( 'Pragma' );
-		header( 'Content-Type: application/ld+json; charset=utf-8' );
 		// Hidden terms are left out for every viewer, so the file is the same for everyone.
-		header( 'Cache-Control: public, max-age=3600' );
-		header( 'X-Content-Type-Options: nosniff' );
+		WPSKOS_Builder::send_success_headers( 'application/ld+json; charset=utf-8' );
 
 		if ( $is_head ) {
 			exit;
@@ -121,7 +127,12 @@ class WP_SKOS_Export {
 			update_option( $option, time(), false );
 		}
 
-		register_shutdown_function( 'delete_option', $option );
+		register_shutdown_function(
+			static function () use ( $option, $taxonomy ) {
+				delete_option( $option );
+				set_transient( 'wpskos_export_recent_' . md5( $taxonomy ), 1, self::COOLDOWN );
+			}
+		);
 
 		return true;
 	}
@@ -139,10 +150,10 @@ class WP_SKOS_Export {
 
 		$flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE;
 
-		echo '{"@context":' . wp_json_encode( WP_SKOS_Builder::jsonld_context(), $flags ) . ',"@graph":[';
+		echo '{"@context":' . wp_json_encode( WPSKOS_Builder::jsonld_context(), $flags ) . ',"@graph":[';
 
 		$first  = true;
-		$scheme = WP_SKOS_Builder::build_scheme( $taxonomy );
+		$scheme = WPSKOS_Builder::build_scheme( $taxonomy );
 		if ( null !== $scheme ) {
 			echo wp_json_encode( $scheme, $flags );
 			$first = false;
@@ -190,12 +201,12 @@ class WP_SKOS_Export {
 	 * @return array|null Null when the term is hidden.
 	 */
 	private static function concept( WP_Term $term ): ?array {
-		$data = WP_SKOS_Builder::build_concept( $term );
+		$data = WPSKOS_Builder::build_concept( $term );
 		if ( null === $data ) {
 			return null;
 		}
 
-		$response = WP_SKOS_Builder::inject_modified( array( '@graph' => array( $data ) ), $term );
+		$response = WPSKOS_Builder::inject_modified( array( '@graph' => array( $data ) ), $term );
 
 		return $response['@graph'][0] ?? null;
 	}
