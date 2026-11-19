@@ -22,9 +22,6 @@ WP-SKOS has no tables and writes no term or post meta. It stores its settings an
 |---|---|
 | `wpskos_cpt_{generation}_{term_id}` | A concept document. The same for every viewer, since hidden terms are left out for everyone. |
 | `wpskos_sch_{generation}_{md5(taxonomy)}` | A concept scheme document. |
+| `wpskos_export_recent_{md5(taxonomy)}` | Set for 60 seconds when an export ends. While it exists, a new export of that vocabulary gets HTTP 429 with `Retry-After`. |
 
-Both last one day.
-
-## Meta that WP-SKOS reads
-
-`_lang` term meta, when a multilingual plugin stores a term's language there, sets the language of the term's labels.
+The two document caches last one day.

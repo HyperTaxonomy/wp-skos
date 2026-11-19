@@ -6,6 +6,7 @@
  *   /wp-skos/scheme/{taxonomy}                → skos:ConceptScheme JSON-LD
  *   /wp-skos/vocab/{slug}                     → OWL property declaration JSON-LD
  *
+ * @package WP_SKOS
  * @since 1.0.0
  */
 
@@ -13,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-class WP_SKOS_Concept_URI {
+class WPSKOS_Concept_URI {
 
 	/**
 	 * Hook the URI rewrite rules, query vars and request handler.
@@ -21,8 +22,8 @@ class WP_SKOS_Concept_URI {
 	 * @since 1.0.0
 	 */
 	public static function register(): void {
-		add_action( 'init',              array( __CLASS__, 'add_rewrite_rules' ) );
-		add_filter( 'query_vars',        array( __CLASS__, 'add_query_vars' ) );
+		add_action( 'init', array( __CLASS__, 'add_rewrite_rules' ) );
+		add_filter( 'query_vars', array( __CLASS__, 'add_query_vars' ) );
 		add_action( 'template_redirect', array( __CLASS__, 'dispatch' ) );
 	}
 
@@ -34,14 +35,15 @@ class WP_SKOS_Concept_URI {
 	public static function add_rewrite_rules(): void {
 		add_rewrite_rule( '^wp-skos/concept/([^/]+)/([^/]+)/?$', 'index.php?wpskos_concept_tax=$matches[1]&wpskos_concept=$matches[2]', 'top' );
 		add_rewrite_rule( '^wp-skos/collection/([^/]+)/?$', 'index.php?wpskos_collection=$matches[1]', 'top' );
-		add_rewrite_rule( '^wp-skos/scheme/([^/]+)/?$',  'index.php?wpskos_scheme=$matches[1]',  'top' );
-		add_rewrite_rule( '^wp-skos/vocab/([^/]+)/?$',   'index.php?wpskos_vocab=$matches[1]',   'top' );
+		add_rewrite_rule( '^wp-skos/scheme/([^/]+)/?$', 'index.php?wpskos_scheme=$matches[1]', 'top' );
+		add_rewrite_rule( '^wp-skos/vocab/([^/]+)/?$', 'index.php?wpskos_vocab=$matches[1]', 'top' );
 	}
 
 	/**
 	 * Register the query vars those rewrite rules set.
 	 *
 	 * @since 1.0.0
+	 * @param array $vars Query variables.
 	 */
 	public static function add_query_vars( array $vars ): array {
 		$vars[] = 'wpskos_concept_tax';
@@ -65,12 +67,14 @@ class WP_SKOS_Concept_URI {
 		$vocab       = get_query_var( 'wpskos_vocab' );
 
 		if ( $concept !== '' && $concept !== false ) {
+			// Slugs are not passed through sanitize_text_field(), which strips percent-encoded
+			// octets: get_term_by() sanitizes them, for a lookup only.
 			self::handle_concept(
 				sanitize_key( rawurldecode( (string) $concept_tax ) ),
-				sanitize_text_field( rawurldecode( (string) $concept ) )
+				rawurldecode( (string) $concept )
 			);
 		} elseif ( $collection !== '' && $collection !== false ) {
-			self::handle_collection( sanitize_text_field( rawurldecode( (string) $collection ) ) );
+			self::handle_collection( rawurldecode( (string) $collection ) );
 		} elseif ( $scheme !== '' && $scheme !== false ) {
 			self::handle_scheme( sanitize_key( $scheme ) );
 		} elseif ( $vocab !== '' && $vocab !== false ) {
@@ -87,48 +91,49 @@ class WP_SKOS_Concept_URI {
 	 *   Default (no Accept / other)       → JSON-LD
 	 *
 	 * @since 1.0.0
+	 * @param string $taxonomy Taxonomy slug.
+	 * @param string $slug     Term slug.
 	 */
 	private static function handle_concept( string $taxonomy, string $slug ): void {
 		// Resolve the term within its own taxonomy (URIs are taxonomy-qualified).
-		if ( ! WP_SKOS_Settings::is_taxonomy_enabled( $taxonomy ) ) {
-			WP_SKOS_Builder::error_response( __( 'Not found', 'wp-skos' ) );
-		}
-
-		$term = get_term_by( 'slug', $slug, $taxonomy );
+		$term = WPSKOS_Builder::term_by_uri_parts( $taxonomy, $slug );
 		if ( ! ( $term instanceof WP_Term ) ) {
-			WP_SKOS_Builder::error_response( __( 'Not found', 'wp-skos' ) );
+			WPSKOS_Builder::error_response( __( 'Not found', 'wp-skos' ) );
 		}
 
 		// Hidden term check (HT) — mirror build_concept() so the redirect path does not
 		// reveal a hidden term. Hidden terms are left out for every viewer.
-		if ( WP_SKOS_Builder::is_hidden( $term->term_id ) ) {
-			WP_SKOS_Builder::error_response( __( 'Not found', 'wp-skos' ) );
+		if ( WPSKOS_Builder::is_hidden( $term->term_id ) ) {
+			WPSKOS_Builder::error_response( __( 'Not found', 'wp-skos' ) );
 		}
 
 		// Browser redirect.
 		if ( self::prefers_html() ) {
 			$archive = get_term_link( $term );
 			if ( ! is_wp_error( $archive ) ) {
+				// The response depends on Accept: caches must keep the two apart.
+				header( 'Vary: Accept' );
 				wp_safe_redirect( $archive, 303 );
 				exit;
 			}
 		}
 
-		$document = WP_SKOS_Builder::concept_document( $term );
+		$document = WPSKOS_Builder::concept_document( $term );
 		if ( null === $document ) {
-			WP_SKOS_Builder::error_response( __( 'Not found', 'wp-skos' ) );
+			WPSKOS_Builder::error_response( __( 'Not found', 'wp-skos' ) );
 		}
-		WP_SKOS_Builder::jsonld_response( $document );
+		WPSKOS_Builder::jsonld_response( $document );
 	}
 
 	/**
 	 * Serve a ConceptScheme document.
 	 *
 	 * @since 1.0.0
+	 * @param string $taxonomy Taxonomy slug.
 	 */
 	private static function handle_scheme( string $taxonomy ): void {
-		if ( ! WP_SKOS_Settings::is_taxonomy_enabled( $taxonomy ) ) {
-			WP_SKOS_Builder::error_response( __( 'Not found', 'wp-skos' ) );
+		if ( ! WPSKOS_Settings::is_taxonomy_enabled( $taxonomy ) ) {
+			WPSKOS_Builder::error_response( __( 'Not found', 'wp-skos' ) );
 		}
 
 		// There is no single public "archive" for an entire taxonomy the way there is
@@ -136,28 +141,17 @@ class WP_SKOS_Concept_URI {
 		// Only redirect someone who can actually use the admin Terms screen; everyone
 		// else gets the JSON-LD response rather than being bounced into a login wall.
 		if ( self::prefers_html() && current_user_can( 'manage_categories' ) ) {
+			// Only for this logged-in user: never let a shared cache keep it.
+			nocache_headers();
 			wp_safe_redirect( admin_url( 'edit-tags.php?taxonomy=' . $taxonomy ), 303 );
 			exit;
 		}
 
-		$cache_key = WP_SKOS_Builder::cache_key_scheme( $taxonomy );
-		$cached    = get_transient( $cache_key );
-		if ( false !== $cached ) {
-			WP_SKOS_Builder::jsonld_response( $cached );
+		$document = WPSKOS_Builder::scheme_document( $taxonomy );
+		if ( null === $document ) {
+			WPSKOS_Builder::error_response( __( 'Not found', 'wp-skos' ) );
 		}
-
-		$data = WP_SKOS_Builder::build_scheme( $taxonomy );
-		if ( null === $data ) {
-			WP_SKOS_Builder::error_response( __( 'Not found', 'wp-skos' ) );
-		}
-
-		$response = array(
-			'@context' => WP_SKOS_Builder::jsonld_context(),
-			'@graph'   => array( $data ),
-		);
-
-		set_transient( $cache_key, $response, WP_SKOS_Builder::CACHE_TTL );
-		WP_SKOS_Builder::jsonld_response( $response );
+		WPSKOS_Builder::jsonld_response( $document );
 	}
 
 	/**
@@ -168,46 +162,42 @@ class WP_SKOS_Concept_URI {
 	 * quick queries, so caching would add little.
 	 *
 	 * @since 1.0.0
+	 * @param string $slug Group term slug.
 	 */
 	private static function handle_collection( string $slug ): void {
-		// Term Groups are HyperTaxonomy's 'group' taxonomy; without it there are no collections.
-		if ( ! taxonomy_exists( 'group' ) ) {
-			WP_SKOS_Builder::error_response( __( 'Not found', 'wp-skos' ) );
+		// Term Groups are HyperTaxonomy's htax_group taxonomy; without it there are no collections.
+		if ( ! taxonomy_exists( 'htax_group' ) ) {
+			WPSKOS_Builder::error_response( __( 'Not found', 'wp-skos' ) );
 		}
 
-		$group = get_term_by( 'slug', $slug, 'group' );
+		$group = get_term_by( 'slug', $slug, 'htax_group' );
 		if ( ! ( $group instanceof WP_Term ) ) {
-			WP_SKOS_Builder::error_response( __( 'Not found', 'wp-skos' ) );
+			WPSKOS_Builder::error_response( __( 'Not found', 'wp-skos' ) );
 		}
 
-		$data = WP_SKOS_Builder::build_collection( $group );
+		$data = WPSKOS_Builder::build_collection( $group );
 		if ( null === $data ) {
-			WP_SKOS_Builder::error_response( __( 'Not found', 'wp-skos' ) );
+			WPSKOS_Builder::error_response( __( 'Not found', 'wp-skos' ) );
 		}
 
-		WP_SKOS_Builder::jsonld_response( array(
-			'@context' => WP_SKOS_Builder::jsonld_context(),
-			'@graph'   => array( $data ),
-		) );
+		WPSKOS_Builder::jsonld_response( WPSKOS_Builder::jsonld_document( $data ) );
 	}
 
 	/**
 	 * Serve a vocabulary property declaration.
 	 *
 	 * @since 1.0.0
+	 * @param string $slug Relationship type slug.
 	 */
 	private static function handle_vocab_property( string $slug ): void {
-		$data = WP_SKOS_Builder::build_vocab_property( $slug );
+		$data = WPSKOS_Builder::build_vocab_property( $slug );
 		if ( null === $data ) {
-			WP_SKOS_Builder::error_response( __( 'Not found', 'wp-skos' ) );
+			WPSKOS_Builder::error_response( __( 'Not found', 'wp-skos' ) );
 		}
 
-		$response = array(
-			'@context' => WP_SKOS_Builder::jsonld_context(),
-			'@graph'   => array( $data ),
-		);
+		$response = WPSKOS_Builder::jsonld_document( $data );
 
-		WP_SKOS_Builder::jsonld_response( $response );
+		WPSKOS_Builder::jsonld_response( $response );
 	}
 
 	// -------------------------------------------------------------------------
@@ -220,10 +210,9 @@ class WP_SKOS_Concept_URI {
 	 * @since 1.0.0
 	 */
 	private static function prefers_html(): bool {
-		$accept = isset( $_SERVER['HTTP_ACCEPT'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_ACCEPT'] ) ) : '';
-		$wants_html    = strpos( $accept, 'text/html' ) !== false;
-		$wants_jsonld  = strpos( $accept, 'application/ld+json' ) !== false;
+		$accept       = isset( $_SERVER['HTTP_ACCEPT'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_ACCEPT'] ) ) : '';
+		$wants_html   = strpos( $accept, 'text/html' ) !== false;
+		$wants_jsonld = strpos( $accept, 'application/ld+json' ) !== false;
 		return $wants_html && ! $wants_jsonld;
 	}
-
 }

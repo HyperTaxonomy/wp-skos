@@ -5,8 +5,21 @@ nav_order: 2
 ---
 
 # AI agents and export
+{: .no_toc }
 
-WP-SKOS tells AI agents and other API clients how to use your vocabularies, with no setup. It generates two documents from the taxonomies enabled in **Settings → WP-SKOS**:
+WP-SKOS tells AI agents and other API clients how to use your vocabularies, with no setup.
+
+## Table of contents
+{: .no_toc .text-delta }
+
+1. TOC
+{:toc}
+
+---
+
+## What it publishes
+
+It generates two documents from the taxonomies enabled in **Settings&nbsp;→ WP-SKOS**:
 
 | URL | What it is |
 |---|---|
@@ -22,7 +35,7 @@ Both list only taxonomies you've enabled, plus URL patterns and links. They don'
 
 `/wp-skos/export/{taxonomy}.jsonld` returns one enabled vocabulary as a single JSON-LD file: its concept scheme and every concept except hidden ones. It's useful for building a local index. For individual lookups, search is much lighter.
 
-Each export builds every concept's document and writes nothing to the database. A vocabulary of about 750 terms took about 12 seconds in testing. Only one export of a vocabulary runs at a time, and a second request meanwhile gets `503` with a `Retry-After` header. See [Exporting to a triple store](#exporting-to-a-triple-store) below for loading the file into other tools.
+Each export builds every concept's document; the only database writes are a lock while it runs and a one-minute marker when it ends. A vocabulary of about 750 terms took about 12 seconds in testing. Only one export of a vocabulary runs at a time: a second request meanwhile gets `503` with a `Retry-After` header, and a request within a minute after an export ends gets `429` with `Retry-After`. See [Exporting to a triple store](#exporting-to-a-triple-store) below for loading the file into other tools.
 
 ## Exporting to a triple store
 

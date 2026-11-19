@@ -46,7 +46,7 @@ SKOS_NS  = Namespace("http://www.w3.org/2004/02/skos/core#")
 OWL_NS   = Namespace("http://www.w3.org/2002/07/owl#")
 
 # The taxonomy HyperTaxonomy keeps term groups in.
-GROUP_TAXONOMY = "group"
+GROUP_TAXONOMY = "htax_group"
 
 # Built-in HyperTaxonomy relationship types; any other mapped type is created by the import.
 CORE_RELATIONSHIP_TYPES = {"includes", "excludes", "member_of", "redirect"}
@@ -505,7 +505,7 @@ class SKOSConverter:
 
 def load_mapping(path: str) -> dict:
     if not HAS_YAML:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             # Minimal YAML subset: key: value lines; null represented as ~.
             out = {"relationships": {}, "collections": {}, "link_types": {}}
             section = None
@@ -530,7 +530,7 @@ def load_mapping(path: str) -> dict:
                     v = _strip_quotes(v.strip())
                     out[section][k] = None if v == "~" else v or None
             return out
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         return yaml.safe_load(f) or {}
 
 

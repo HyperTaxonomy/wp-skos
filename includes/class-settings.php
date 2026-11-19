@@ -2,6 +2,7 @@
 /**
  * Admin settings page.
  *
+ * @package WP_SKOS
  * @since 1.0.0
  */
 
@@ -9,7 +10,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-class WP_SKOS_Settings {
+class WPSKOS_Settings {
 
 	const OPTION = 'wpskos_settings';
 
@@ -19,8 +20,22 @@ class WP_SKOS_Settings {
 	 * @since 1.0.0
 	 */
 	public static function register(): void {
-		add_action( 'admin_menu',  array( __CLASS__, 'add_menu' ) );
-		add_action( 'admin_init',  array( __CLASS__, 'register_settings' ) );
+		add_action( 'admin_menu', array( __CLASS__, 'add_menu' ) );
+		add_action( 'admin_init', array( __CLASS__, 'register_settings' ) );
+		add_action( 'admin_head-settings_page_wp-skos', array( __CLASS__, 'justify_help_text' ) );
+	}
+
+	/**
+	 * Justify the help text on the settings page, such as the paragraphs above tables and
+	 * forms, without splitting words. Field descriptions in table cells, and notices, are
+	 * left as they are.
+	 *
+	 * @since 1.0.0
+	 */
+	public static function justify_help_text(): void {
+		wp_register_style( 'wpskos-admin-help-text', false, array(), WPSKOS_VERSION );
+		wp_add_inline_style( 'wpskos-admin-help-text', '.wrap p:not(td p):not(th p):not(.notice p), .wrap p:has(+ table) { text-align: justify; hyphens: none; }' );
+		wp_print_styles( 'wpskos-admin-help-text' );
 	}
 
 	/**
@@ -71,7 +86,10 @@ class WP_SKOS_Settings {
 	 */
 	public static function field_enabled_taxonomies(): void {
 		$enabled = self::get_enabled_taxonomies();
-		$all     = get_taxonomies( array( 'public' => true, 'show_ui' => true ), 'objects' );
+		$all     = get_taxonomies( array(
+			'public' => true,
+			'show_ui' => true,
+		), 'objects' );
 		foreach ( $all as $taxonomy ) {
 			$checked = in_array( $taxonomy->name, $enabled, true );
 			printf(
@@ -99,7 +117,7 @@ class WP_SKOS_Settings {
 			esc_attr( $lang )
 		);
 		echo '<p class="description">' . wp_kses(
-			__( 'BCP 47 language tag applied to prefLabel when no multilingual plugin is active (e.g. <code>en</code>, <code>fr</code>).', 'wp-skos' ),
+			__( 'BCP 47 language tag for terms with no language of their own, and for vocabulary titles (e.g. <code>en</code>, <code>fr</code>).', 'wp-skos' ),
 			array( 'code' => array() )
 		) . '</p>';
 	}
@@ -128,23 +146,42 @@ class WP_SKOS_Settings {
 	 * Sanitize the saved settings.
 	 *
 	 * @since 1.0.0
+	 * @param mixed $raw Submitted settings.
 	 */
 	public static function sanitize( $raw ): array {
+		$raw = is_array( $raw ) ? $raw : array();
 		$out = array();
 
 		$out['enabled_taxonomies'] = array();
 		if ( ! empty( $raw['enabled_taxonomies'] ) && is_array( $raw['enabled_taxonomies'] ) ) {
+			// Only the taxonomies the settings page offers: public ones with an admin UI.
+			$offered = get_taxonomies( array(
+				'public'  => true,
+				'show_ui' => true,
+			) );
 			foreach ( $raw['enabled_taxonomies'] as $slug ) {
-				$slug = sanitize_key( $slug );
-				if ( taxonomy_exists( $slug ) ) {
+				$slug = is_string( $slug ) ? sanitize_key( $slug ) : '';
+				if ( isset( $offered[ $slug ] ) ) {
 					$out['enabled_taxonomies'][] = $slug;
 				}
 			}
 		}
 
+		// A BCP 47 language tag such as en, de-CH or zh-Hant: it becomes @language in JSON-LD.
 		$out['default_language'] = 'en';
 		if ( ! empty( $raw['default_language'] ) ) {
-			$out['default_language'] = sanitize_text_field( $raw['default_language'] );
+			$language = sanitize_text_field( $raw['default_language'] );
+			if ( preg_match( '/^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/', $language ) ) {
+				$out['default_language'] = $language;
+			} else {
+				$out['default_language'] = self::get_default_language();
+				add_settings_error(
+					'wpskos_settings',
+					'wpskos_default_language',
+					/* translators: %s: the language tag that was entered */
+					sprintf( __( '"%s" is not a language tag such as en or de-CH, so the default language was not changed.', 'wp-skos' ), $language )
+				);
+			}
 		}
 
 		return $out;
@@ -157,7 +194,15 @@ class WP_SKOS_Settings {
 	 */
 	public static function get_enabled_taxonomies(): array {
 		$opts = get_option( self::OPTION, array() );
-		return (array) ( $opts['enabled_taxonomies'] ?? array() );
+		// Checked at use, not only at save: a taxonomy can be unregistered or made private
+		// after it was enabled, and is then no longer exposed.
+		return array_values( array_filter(
+			(array) ( $opts['enabled_taxonomies'] ?? array() ),
+			static function ( $taxonomy ): bool {
+				$object = is_string( $taxonomy ) ? get_taxonomy( $taxonomy ) : false;
+				return $object && $object->public;
+			}
+		) );
 	}
 
 	/**
@@ -174,23 +219,9 @@ class WP_SKOS_Settings {
 	 * Whether a taxonomy is exposed as a SKOS vocabulary.
 	 *
 	 * @since 1.0.0
+	 * @param string $taxonomy Taxonomy slug.
 	 */
 	public static function is_taxonomy_enabled( string $taxonomy ): bool {
 		return in_array( $taxonomy, self::get_enabled_taxonomies(), true );
 	}
 }
-
-/**
- * Justify the help text on this plugin's admin pages, such as the paragraphs above tables and
- * forms (including those in a table cell directly above a nested table), without splitting words.
- * Other field descriptions in table cells, and notices, are left as they are.
- *
- * @since 1.0.0
- */
-function wpskos_admin_justify_help_text() {
-	$page = isset( $_GET['page'] ) ? sanitize_key( wp_unslash( $_GET['page'] ) ) : '';
-	if ( in_array( $page, array( 'wp-skos' ), true ) ) {
-		echo '<style>.wrap p:not(td p):not(th p):not(.notice p), .wrap p:has(+ table) { text-align: justify; hyphens: none; }</style>';
-	}
-}
-add_action( 'admin_head', 'wpskos_admin_justify_help_text' );
